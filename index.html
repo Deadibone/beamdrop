@@ -1,0 +1,1942 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>BeamDrop — P2P File &amp; Message Transport</title>
+
+  <!-- Tailwind CSS CDN -->
+  <script src="https://cdn.tailwindcss.com"></script>
+
+  <!-- Google Fonts: Inter & JetBrains Mono -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet" />
+
+  <!-- PeerJS for WebRTC DataChannels (configured with Cloudflare STUN in STUN mode) -->
+  <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+
+  <!-- MQTT over WebSockets for automatic Same-LAN Local Network discovery -->
+  <script src="https://unpkg.com/mqtt@5.10.1/dist/mqtt.min.js"></script>
+
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Inter', 'system-ui', 'sans-serif'],
+            mono: ['JetBrains Mono', 'monospace'],
+          },
+          keyframes: {
+            radarPulse: {
+              '0%': { transform: 'scale(0.85)', opacity: '0.75' },
+              '100%': { transform: 'scale(2.1)', opacity: '0' },
+            },
+            fadeSlideIn: {
+              '0%': { opacity: '0', transform: 'translateY(8px)' },
+              '100%': { opacity: '1', transform: 'translateY(0)' },
+            },
+          },
+          animation: {
+            'radar-pulse': 'radarPulse 2.4s cubic-bezier(0, 0, 0.2, 1) infinite',
+            'fade-in': 'fadeSlideIn 0.22s ease-out forwards',
+          },
+        },
+      },
+    };
+  </script>
+
+  <style>
+    /* Custom subtle scrollbars for chat and device lists */
+    ::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
+    ::-webkit-scrollbar-track {
+      background: transparent;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: rgba(148, 163, 184, 0.25);
+      border-radius: 9999px;
+    }
+    ::-webkit-scrollbar-thumb:hover {
+      background: rgba(148, 163, 184, 0.45);
+    }
+  </style>
+</head>
+
+<body class="bg-slate-950 text-slate-100 font-sans antialiased min-h-screen flex flex-col selection:bg-sky-500/30 selection:text-sky-200 overflow-x-hidden">
+
+  <!-- ==================== TOP NAVIGATION BAR ==================== -->
+  <header class="sticky top-0 z-30 border-b border-slate-800/80 bg-slate-950/85 backdrop-blur-md">
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-3">
+
+      <!-- Brand Identity -->
+      <div class="flex items-center gap-3">
+        <div id="brandLogoBg" class="w-10 h-10 rounded-xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-400 transition-colors duration-300 shadow-lg shadow-emerald-950/30">
+          <!-- Signal Wave SVG -->
+          <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M8.111 16.404a5.5 5.5 0 017.778 0M12 20h.01m-7.08-7.071c3.904-3.905 10.236-3.905 14.141 0M1.394 9.393c5.857-5.857 15.355-5.857 21.213 0" />
+          </svg>
+        </div>
+        <div>
+          <h1 class="text-base sm:text-lg font-bold tracking-tight text-white leading-tight">BeamDrop</h1>
+          <p id="headerSubtitle" class="text-xs text-slate-400">Local Network P2P</p>
+        </div>
+      </div>
+
+      <!-- Transport Mode Switcher: Local vs STUN (Cloudflare) -->
+      <div class="flex items-center bg-slate-900 border border-slate-800 p-1 rounded-xl shadow-inner order-3 sm:order-2 w-full sm:w-auto justify-center">
+        <button id="btnModeLocal" type="button"
+          class="flex-1 sm:flex-initial flex items-center justify-center gap-2 px-4 py-2 rounded-lg text-xs sm:text-sm font-semibold transition-all duration-200 bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 shadow-sm">
+          <span class="w-2 h-2 rounded-full bg-emerald-400"></span>
+          Local Network
+        </button>
+        <button id="btnModeStun" type="button"
+          class="flex-1 sm:flex-initial flex items-center justify-center gap-2 px-4 py-2 rounded-lg text-xs sm:text-sm font-semibold transition-all duration-200 text-slate-400 hover:text-slate-200 border border-transparent">
+          <span class="w-2 h-2 rounded-full bg-amber-400"></span>
+          STUN (Cloudflare)
+        </button>
+      </div>
+
+      <!-- Editable User Identity Pill -->
+      <div class="flex items-center gap-2 order-2 sm:order-3">
+        <button id="btnEditName" type="button" title="Click to change your display name"
+          class="group flex items-center gap-2.5 bg-slate-900 hover:bg-slate-800/90 border border-slate-800 hover:border-slate-700 px-3 py-2 rounded-xl transition-all duration-200">
+          <div id="userAvatarInitials" class="w-7 h-7 rounded-lg bg-gradient-to-br from-sky-500 to-indigo-600 flex items-center justify-center text-xs font-bold text-white shadow-sm">
+            ME
+          </div>
+          <div class="text-left max-w-[130px] sm:max-w-[160px]">
+            <div class="text-[10px] uppercase tracking-wider text-slate-500 font-semibold leading-none">You are</div>
+            <div id="displayUserName" class="text-xs sm:text-sm font-semibold text-slate-100 truncate mt-0.5">Loading...</div>
+          </div>
+          <svg class="w-3.5 h-3.5 text-slate-500 group-hover:text-sky-400 transition-colors shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z" />
+          </svg>
+        </button>
+      </div>
+
+    </div>
+  </header>
+
+  <!-- ==================== MAIN CONTENT WORKSPACE ==================== -->
+  <main class="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-5 grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+
+    <!-- ==================== LEFT COLUMN: DISCOVERY / PAIRING ==================== -->
+    <section class="lg:col-span-5 flex flex-col gap-4">
+
+      <!-- ===== LOCAL MODE PANEL ===== -->
+      <div id="panelLocal" class="bg-slate-900/70 border border-slate-800 rounded-2xl p-5 shadow-xl flex flex-col gap-4">
+        <div class="flex items-start justify-between gap-3">
+          <div>
+            <div class="flex items-center gap-2">
+              <span class="relative flex h-2.5 w-2.5">
+                <span class="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
+                <span class="relative inline-flex rounded-full h-2.5 w-2.5 bg-emerald-500"></span>
+              </span>
+              <h2 class="text-base font-semibold text-white">Local Network Devices</h2>
+            </div>
+            <p id="localStatusText" class="text-xs text-slate-400 mt-1">Scanning local network &amp; browser tabs...</p>
+          </div>
+          <span id="localDeviceCount" class="px-2.5 py-1 rounded-full text-xs font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-500/25">
+            0 found
+          </span>
+        </div>
+
+        <!-- Radar Visual Banner -->
+        <div class="relative overflow-hidden rounded-xl bg-slate-950/70 border border-slate-800/80 p-4 flex items-center justify-between gap-4">
+          <div class="flex items-center gap-3.5">
+            <div class="relative w-10 h-10 flex items-center justify-center shrink-0">
+              <span class="absolute inset-0 rounded-full border border-emerald-500/40 animate-radar-pulse"></span>
+              <div class="w-8 h-8 rounded-full bg-emerald-500/20 border border-emerald-500/40 flex items-center justify-center text-emerald-400">
+                <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M9.75 17L9 20l-1 1h8l-1-1-.75-3M3 13h18M5 17h14a2 2 0 002-2V5a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z" />
+                </svg>
+              </div>
+            </div>
+            <div class="min-w-0">
+              <div class="text-xs font-medium text-slate-300">Visible on Local Network as</div>
+              <div id="localVisibleName" class="text-sm font-bold text-emerald-300 truncate">—</div>
+            </div>
+          </div>
+          <button id="btnRefreshLocal" type="button" title="Broadcast discovery ping"
+            class="p-2 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700/80 text-slate-300 hover:text-white transition-colors shrink-0">
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+            </svg>
+          </button>
+        </div>
+
+        <!-- Discovered Local Devices List -->
+        <div id="localDevicesList" class="flex flex-col gap-2.5 min-h-[180px] max-h-[340px] overflow-y-auto pr-1">
+          <!-- Populated dynamically -->
+        </div>
+
+        <!-- Single-Device Testing Helper -->
+        <div class="pt-3 border-t border-slate-800/80 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
+          <span>Open on another device on the same Wi-Fi, or test right here:</span>
+          <button id="btnSpawnDemo" type="button"
+            class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-medium border border-slate-700 transition-colors">
+            + Simulate Local Device
+          </button>
+        </div>
+      </div>
+
+      <!-- ===== STUN (CLOUDFLARE) MODE PANEL ===== -->
+      <div id="panelStun" class="hidden bg-slate-900/70 border border-slate-800 rounded-2xl p-5 shadow-xl flex-col gap-5">
+        <div class="flex items-start justify-between gap-3">
+          <div>
+            <div class="flex items-center gap-2">
+              <span id="stunDot" class="w-2.5 h-2.5 rounded-full bg-amber-400"></span>
+              <h2 class="text-base font-semibold text-white">STUN Pairing</h2>
+            </div>
+            <p class="text-xs text-slate-400 mt-1">Direct WebRTC via Cloudflare STUN traversal.</p>
+          </div>
+          <span class="px-2.5 py-1 rounded-full text-[11px] font-mono font-medium bg-amber-500/15 text-amber-300 border border-amber-500/30">
+            stun.cloudflare.com:3478
+          </span>
+        </div>
+
+        <!-- User's Own Pair Code Box -->
+        <div class="rounded-xl bg-slate-950/80 border border-slate-800 p-4 flex flex-col gap-3">
+          <div class="flex items-center justify-between">
+            <span class="text-xs font-semibold uppercase tracking-wider text-slate-400">Your Pair Code</span>
+            <span id="stunReadyBadge" class="text-[11px] font-medium text-amber-400">Initializing...</span>
+          </div>
+
+          <div class="flex items-center justify-between gap-2">
+            <div id="myPairCode" class="font-mono text-2xl sm:text-3xl font-bold tracking-[0.22em] text-white select-all">
+              ------
+            </div>
+            <div class="flex items-center gap-1.5">
+              <button id="btnCopyCode" type="button" title="Copy Pair Code"
+                class="px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold border border-slate-700 transition-colors flex items-center gap-1.5">
+                <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" />
+                </svg>
+                Copy
+              </button>
+              <button id="btnRegenCode" type="button" title="Generate new Pair Code"
+                class="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 transition-colors">
+                <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+                </svg>
+              </button>
+            </div>
+          </div>
+
+          <p class="text-xs text-slate-500">
+            Share this code with another person. They will see your name (<span id="stunVisibleName" class="text-slate-300 font-medium">—</span>) when connecting.
+          </p>
+        </div>
+
+        <!-- Enter Remote Pair Code Form -->
+        <form id="formConnectStun" class="flex flex-col gap-3">
+          <label for="inputPairCode" class="text-xs font-semibold uppercase tracking-wider text-slate-400">
+            Connect to a Peer
+          </label>
+          <div class="flex gap-2">
+            <input id="inputPairCode" type="text" maxlength="6" autocomplete="off" spellcheck="false"
+              placeholder="Enter 6-char code"
+              class="flex-1 bg-slate-950 border border-slate-700 focus:border-amber-500 focus:ring-2 focus:ring-amber-500/20 rounded-xl px-4 py-3 font-mono text-base uppercase tracking-[0.2em] text-white placeholder:text-slate-600 placeholder:tracking-normal placeholder:font-sans outline-none transition-all" />
+            <button id="btnConnectStun" type="submit"
+              class="px-5 py-3 rounded-xl bg-amber-500 hover:bg-amber-400 active:scale-[0.98] text-slate-950 font-bold text-sm transition-all shadow-lg shadow-amber-500/20 shrink-0">
+              Connect
+            </button>
+          </div>
+        </form>
+
+        <!-- Technical Transport Details -->
+        <div class="rounded-xl bg-slate-950/50 border border-slate-800/80 p-3.5 text-xs text-slate-400 flex flex-col gap-1.5">
+          <div class="flex justify-between">
+            <span class="text-slate-500">ICE Server</span>
+            <span class="font-mono text-slate-300">stun:stun.cloudflare.com:3478</span>
+          </div>
+          <div class="flex justify-between">
+            <span class="text-slate-500">Encryption</span>
+            <span class="text-emerald-400 font-medium">DTLS-SRTP End-to-End</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Active Connection Summary Card (Visible when connected) -->
+      <div id="activePeerCard" class="hidden bg-slate-900/70 border border-sky-500/30 rounded-2xl p-4 shadow-lg animate-fade-in">
+        <div class="flex items-center justify-between gap-3">
+          <div class="flex items-center gap-3 min-w-0">
+            <div class="w-10 h-10 rounded-xl bg-sky-500/15 border border-sky-500/30 flex items-center justify-center text-sky-400 shrink-0">
+              <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1" />
+              </svg>
+            </div>
+            <div class="min-w-0">
+              <div class="flex items-center gap-2">
+                <span id="connectedPeerName" class="font-semibold text-white truncate">Peer</span>
+                <span id="connectedModeBadge" class="px-2 py-0.5 rounded-full text-[10px] font-semibold uppercase tracking-wide bg-emerald-500/20 text-emerald-300">Local</span>
+              </div>
+              <div id="connectedPeerMeta" class="text-xs text-slate-400 truncate mt-0.5">Direct P2P Channel Active</div>
+            </div>
+          </div>
+          <button id="btnDisconnect" type="button"
+            class="px-3 py-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border border-rose-500/30 text-xs font-semibold transition-colors shrink-0">
+            Disconnect
+          </button>
+        </div>
+      </div>
+
+    </section>
+
+    <!-- ==================== RIGHT COLUMN: FILES & MESSAGES ==================== -->
+    <section class="lg:col-span-7 bg-slate-900/70 border border-slate-800 rounded-2xl shadow-xl flex flex-col min-h-[540px] lg:h-[calc(100vh-116px)] overflow-hidden">
+
+      <!-- Workspace Header + Tabs -->
+      <div class="px-5 py-3.5 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3 bg-slate-900/90">
+        <div class="flex items-center gap-2">
+          <button id="tabFiles" type="button"
+            class="px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold transition-all bg-sky-500/15 text-sky-300 border border-sky-500/30 flex items-center gap-2">
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12" />
+            </svg>
+            File Transfer
+          </button>
+          <button id="tabChat" type="button"
+            class="relative px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold transition-all text-slate-400 hover:text-slate-200 border border-transparent flex items-center gap-2">
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z" />
+            </svg>
+            Messages
+            <span id="unreadChatBadge" class="hidden px-1.5 py-0.5 text-[10px] font-bold rounded-full bg-sky-500 text-slate-950">0</span>
+          </button>
+        </div>
+
+        <div id="workspaceConnStatus" class="flex items-center gap-2 text-xs text-slate-400">
+          <span class="w-2 h-2 rounded-full bg-slate-600"></span>
+          <span>Not connected</span>
+        </div>
+      </div>
+
+      <!-- Disconnected Empty State Overlay -->
+      <div id="emptyWorkspace" class="flex-1 flex flex-col items-center justify-center p-8 text-center">
+        <div class="w-16 h-16 rounded-2xl bg-slate-800/80 border border-slate-700/80 flex items-center justify-center text-slate-400 mb-4">
+          <svg class="w-8 h-8" fill="none" stroke="currentColor" stroke-width="1.6" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M8 7h12m0 0l-4-4m4 4l-4 4m0 6H4m0 0l4 4m-4-4l4-4" />
+          </svg>
+        </div>
+        <h3 class="text-lg font-semibold text-white">No Active Peer Connection</h3>
+        <p id="emptyWorkspaceHint" class="text-sm text-slate-400 max-w-sm mt-1.5">
+          Select a discovered device on your local network to start sending files and real-time messages.
+        </p>
+      </div>
+
+      <!-- ===== FILES VIEW ===== -->
+      <div id="viewFiles" class="hidden flex-1 flex-col p-5 gap-4 overflow-y-auto">
+        <!-- Drag & Drop Upload Area -->
+        <div id="dropZone"
+          class="group relative border-2 border-dashed border-slate-700 hover:border-sky-500/70 bg-slate-950/60 hover:bg-sky-500/5 rounded-2xl p-6 sm:p-8 text-center transition-all cursor-pointer">
+          <input id="fileInput" type="file" multiple class="hidden" />
+          <div class="w-12 h-12 mx-auto rounded-xl bg-slate-900 border border-slate-700 group-hover:border-sky-500/40 group-hover:text-sky-400 flex items-center justify-center text-slate-400 transition-colors mb-3">
+            <svg class="w-6 h-6" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12" />
+            </svg>
+          </div>
+          <p class="text-sm font-semibold text-slate-200">Drop files here or click to browse</p>
+          <p class="text-xs text-slate-400 mt-1">
+            The recipient will be asked to accept the transfer with your name.
+          </p>
+        </div>
+
+        <!-- Transfers List Header -->
+        <div class="flex items-center justify-between">
+          <h3 class="text-xs font-semibold uppercase tracking-wider text-slate-400">Transfer Queue &amp; History</h3>
+          <button id="btnClearTransfers" type="button" class="text-xs text-slate-500 hover:text-slate-300 transition-colors">
+            Clear completed
+          </button>
+        </div>
+
+        <!-- Transfers List -->
+        <div id="transferList" class="flex-1 flex flex-col gap-2.5 overflow-y-auto">
+          <div id="noTransfersMsg" class="text-center py-8 text-xs text-slate-500">
+            No files transferred in this session yet.
+          </div>
+        </div>
+      </div>
+
+      <!-- ===== MESSAGES VIEW ===== -->
+      <div id="viewChat" class="hidden flex-1 flex-col overflow-hidden">
+        <!-- Message Thread -->
+        <div id="chatMessages" class="flex-1 p-5 flex flex-col gap-3 overflow-y-auto">
+          <div class="text-center text-xs text-slate-500 my-auto">
+            Direct P2P messages are never stored on any server. Say hello!
+          </div>
+        </div>
+
+        <!-- Message Input Bar -->
+        <form id="formSendChat" class="p-3.5 border-t border-slate-800 bg-slate-950/70 flex items-center gap-2.5">
+          <input id="inputChat" type="text" autocomplete="off" placeholder="Write a message..."
+            class="flex-1 bg-slate-900 border border-slate-700 focus:border-sky-500 focus:ring-2 focus:ring-sky-500/20 rounded-xl px-4 py-2.5 text-sm text-white placeholder:text-slate-500 outline-none transition-all" />
+          <button type="submit"
+            class="px-4 py-2.5 rounded-xl bg-sky-500 hover:bg-sky-400 active:scale-[0.98] text-slate-950 font-semibold text-sm transition-all flex items-center gap-1.5 shrink-0">
+            <span>Send</span>
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M12 19l9 2-9-18-9 18 9-2zm0 0v-8" />
+            </svg>
+          </button>
+        </form>
+      </div>
+
+    </section>
+  </main>
+
+  <!-- ==================== MODAL: EDIT USER NAME ==================== -->
+  <div id="modalEditName" class="hidden fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="bg-slate-900 border border-slate-700/80 rounded-2xl max-w-md w-full p-6 shadow-2xl animate-fade-in">
+      <h3 class="text-lg font-bold text-white">Change Display Name</h3>
+      <p class="text-xs text-slate-400 mt-1">
+        This name is shown to devices in Local mode and when sending or accepting file transfer requests in both Local and STUN modes.
+      </p>
+      <form id="formEditName" class="mt-4 flex flex-col gap-4">
+        <input id="inputUserName" type="text" maxlength="28" required placeholder="e.g. Alex's MacBook"
+          class="w-full bg-slate-950 border border-slate-700 focus:border-sky-500 focus:ring-2 focus:ring-sky-500/20 rounded-xl px-4 py-3 text-sm text-white outline-none" />
+        <div class="flex items-center justify-end gap-2.5">
+          <button id="btnCancelName" type="button"
+            class="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-sm font-medium transition-colors">
+            Cancel
+          </button>
+          <button type="submit"
+            class="px-5 py-2 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 text-sm font-bold transition-colors">
+            Save Name
+          </button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL: INCOMING FILE TRANSFER REQUEST ==================== -->
+  <div id="modalFileRequest" class="hidden fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="bg-slate-900 border border-slate-700 rounded-2xl max-w-md w-full p-6 shadow-2xl animate-fade-in flex flex-col gap-4">
+      <div class="flex items-start justify-between gap-3">
+        <div class="flex items-center gap-3">
+          <div class="w-11 h-11 rounded-xl bg-sky-500/15 border border-sky-500/30 flex items-center justify-center text-sky-400 shrink-0">
+            <svg class="w-6 h-6" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M9 19l3 3m0 0l3-3m-3 3V10" />
+            </svg>
+          </div>
+          <div>
+            <h3 class="text-base font-bold text-white">Incoming File Request</h3>
+            <p class="text-xs text-slate-400 mt-0.5">
+              From <span id="reqSenderName" class="text-white font-semibold">—</span>
+            </p>
+          </div>
+        </div>
+        <span id="reqModeBadge" class="px-2.5 py-1 rounded-full text-[11px] font-semibold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
+          Local
+        </span>
+      </div>
+
+      <!-- File Details Box -->
+      <div class="rounded-xl bg-slate-950/80 border border-slate-800 p-4 flex items-center gap-3.5">
+        <div class="w-10 h-10 rounded-lg bg-slate-800 flex items-center justify-center text-sky-400 shrink-0">
+          <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
+          </svg>
+        </div>
+        <div class="min-w-0 flex-1">
+          <div id="reqFileName" class="text-sm font-semibold text-white truncate">document.pdf</div>
+          <div id="reqFileMeta" class="text-xs text-slate-400 mt-0.5">2.4 MB · application/pdf</div>
+        </div>
+      </div>
+
+      <!-- Receiver Name Confirmation (Editable inline if desired) -->
+      <div class="flex items-center justify-between text-xs bg-slate-800/50 rounded-xl px-3.5 py-2.5 border border-slate-800">
+        <span class="text-slate-400">Accepting as <strong id="reqReceiverName" class="text-sky-300">—</strong></span>
+        <button id="btnChangeNameFromReq" type="button" class="text-sky-400 hover:text-sky-300 font-medium underline underline-offset-2">
+          Change
+        </button>
+      </div>
+
+      <!-- Action Buttons -->
+      <div class="grid grid-cols-2 gap-3 pt-1">
+        <button id="btnDeclineFile" type="button"
+          class="py-2.5 px-4 rounded-xl bg-slate-800 hover:bg-rose-500/20 hover:text-rose-300 hover:border-rose-500/30 border border-slate-700 text-slate-300 text-sm font-semibold transition-all">
+          Decline
+        </button>
+        <button id="btnAcceptFile" type="button"
+          class="py-2.5 px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-sm font-bold transition-all shadow-lg shadow-emerald-500/20">
+          Accept File
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== TOAST NOTIFICATION CONTAINER ==================== -->
+  <div id="toastContainer" class="fixed bottom-4 right-4 z-50 flex flex-col gap-2 max-w-sm w-[calc(100vw-2rem)] pointer-events-none"></div>
+
+  <!-- ==================== APPLICATION LOGIC ==================== -->
+  <script>
+    (function () {
+      'use strict';
+
+      /* ======================================================================
+       * CONSTANTS & CONFIGURATION
+       * ====================================================================== */
+      const CLOUDFLARE_STUN_CONFIG = {
+        iceServers: [
+          { urls: 'stun:stun.cloudflare.com:3478' }
+        ]
+      };
+      const LOCAL_ICE_CONFIG = {
+        iceServers: [] // Host candidates only for pure Local Network transport
+      };
+      const CHUNK_SIZE = 16384; // 16 KB chunks for safe WebRTC DataChannel transmission
+      const PAIR_CODE_CHARS = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+      const STORAGE_NAME_KEY = 'beamdrop_user_name_v1';
+
+      /* ======================================================================
+       * APPLICATION STATE
+       * ====================================================================== */
+      const state = {
+        mode: 'local', // 'local' | 'stun'
+        userName: '',
+        deviceType: detectDeviceType(),
+        localId: 'local-' + generateRandomCode(8),
+        pairCode: generateRandomCode(6),
+
+        // PeerJS instances (one for STUN mode, one for Local LAN WebRTC)
+        stunPeer: null,
+        stunReady: false,
+        localRtcPeer: null,
+
+        // Local Discovery Channels
+        broadcastChannel: null,
+        mqttClient: null,
+        lanHash: null,
+        discoveredDevices: new Map(), // id -> { id, name, deviceType, transport: 'tab'|'lan'|'demo', lastSeen, rtcPeerId }
+
+        // Active Peer Connection
+        activePeer: null, // { id, name, mode, transport: 'webrtc'|'broadcast'|'demo', conn }
+
+        // UI & Transfer State
+        activeTab: 'files', // 'files' | 'chat'
+        unreadChatCount: 0,
+        transfers: new Map(), // fileId -> transfer metadata & progress
+        pendingFileQueue: [], // Queue of incoming file-offer objects awaiting user Accept/Decline
+        currentModalOffer: null,
+        outgoingFiles: new Map(), // fileId -> File object waiting for acceptance
+        incomingBuffers: new Map(), // fileId -> { chunks: [], receivedCount, totalChunks, meta }
+      };
+
+      /* ======================================================================
+       * DOM ELEMENTS
+       * ====================================================================== */
+      const el = {
+        brandLogoBg: document.getElementById('brandLogoBg'),
+        headerSubtitle: document.getElementById('headerSubtitle'),
+        btnModeLocal: document.getElementById('btnModeLocal'),
+        btnModeStun: document.getElementById('btnModeStun'),
+        btnEditName: document.getElementById('btnEditName'),
+        userAvatarInitials: document.getElementById('userAvatarInitials'),
+        displayUserName: document.getElementById('displayUserName'),
+
+        panelLocal: document.getElementById('panelLocal'),
+        localStatusText: document.getElementById('localStatusText'),
+        localDeviceCount: document.getElementById('localDeviceCount'),
+        localVisibleName: document.getElementById('localVisibleName'),
+        btnRefreshLocal: document.getElementById('btnRefreshLocal'),
+        localDevicesList: document.getElementById('localDevicesList'),
+        btnSpawnDemo: document.getElementById('btnSpawnDemo'),
+
+        panelStun: document.getElementById('panelStun'),
+        stunDot: document.getElementById('stunDot'),
+        stunReadyBadge: document.getElementById('stunReadyBadge'),
+        myPairCode: document.getElementById('myPairCode'),
+        stunVisibleName: document.getElementById('stunVisibleName'),
+        btnCopyCode: document.getElementById('btnCopyCode'),
+        btnRegenCode: document.getElementById('btnRegenCode'),
+        formConnectStun: document.getElementById('formConnectStun'),
+        inputPairCode: document.getElementById('inputPairCode'),
+        btnConnectStun: document.getElementById('btnConnectStun'),
+
+        activePeerCard: document.getElementById('activePeerCard'),
+        connectedPeerName: document.getElementById('connectedPeerName'),
+        connectedModeBadge: document.getElementById('connectedModeBadge'),
+        connectedPeerMeta: document.getElementById('connectedPeerMeta'),
+        btnDisconnect: document.getElementById('btnDisconnect'),
+
+        tabFiles: document.getElementById('tabFiles'),
+        tabChat: document.getElementById('tabChat'),
+        unreadChatBadge: document.getElementById('unreadChatBadge'),
+        workspaceConnStatus: document.getElementById('workspaceConnStatus'),
+        emptyWorkspace: document.getElementById('emptyWorkspace'),
+        emptyWorkspaceHint: document.getElementById('emptyWorkspaceHint'),
+
+        viewFiles: document.getElementById('viewFiles'),
+        dropZone: document.getElementById('dropZone'),
+        fileInput: document.getElementById('fileInput'),
+        btnClearTransfers: document.getElementById('btnClearTransfers'),
+        transferList: document.getElementById('transferList'),
+        noTransfersMsg: document.getElementById('noTransfersMsg'),
+
+        viewChat: document.getElementById('viewChat'),
+        chatMessages: document.getElementById('chatMessages'),
+        formSendChat: document.getElementById('formSendChat'),
+        inputChat: document.getElementById('inputChat'),
+
+        modalEditName: document.getElementById('modalEditName'),
+        formEditName: document.getElementById('formEditName'),
+        inputUserName: document.getElementById('inputUserName'),
+        btnCancelName: document.getElementById('btnCancelName'),
+
+        modalFileRequest: document.getElementById('modalFileRequest'),
+        reqSenderName: document.getElementById('reqSenderName'),
+        reqModeBadge: document.getElementById('reqModeBadge'),
+        reqFileName: document.getElementById('reqFileName'),
+        reqFileMeta: document.getElementById('reqFileMeta'),
+        reqReceiverName: document.getElementById('reqReceiverName'),
+        btnChangeNameFromReq: document.getElementById('btnChangeNameFromReq'),
+        btnDeclineFile: document.getElementById('btnDeclineFile'),
+        btnAcceptFile: document.getElementById('btnAcceptFile'),
+
+        toastContainer: document.getElementById('toastContainer'),
+      };
+
+      /* ======================================================================
+       * UTILITY FUNCTIONS
+       * ====================================================================== */
+      function generateRandomCode(length) {
+        let result = '';
+        for (let i = 0; i < length; i++) {
+          result += PAIR_CODE_CHARS.charAt(Math.floor(Math.random() * PAIR_CODE_CHARS.length));
+        }
+        return result;
+      }
+
+      function detectDeviceType() {
+        const ua = navigator.userAgent || '';
+        if (/iPad|Tablet/i.test(ua)) return 'Tablet';
+        if (/Mobi|Android|iPhone/i.test(ua)) return 'Mobile';
+        return 'Desktop';
+      }
+
+      function generateDefaultName() {
+        const adjectives = ['Swift', 'Amber', 'Cobalt', 'Nova', 'Lunar', 'Crisp', 'Solar', 'Echo'];
+        const nouns = ['Falcon', 'Otter', 'Lynx', 'Comet', 'Cedar', 'Vortex', 'Fox', 'Wave'];
+        const adj = adjectives[Math.floor(Math.random() * adjectives.length)];
+        const noun = nouns[Math.floor(Math.random() * nouns.length)];
+        return `${adj} ${noun}`;
+      }
+
+      function getInitials(name) {
+        const parts = (name || 'ME').trim().split(/\s+/);
+        if (parts.length >= 2) return (parts[0][0] + parts[1][0]).toUpperCase();
+        return (parts[0].slice(0, 2) || 'ME').toUpperCase();
+      }
+
+      function formatBytes(bytes) {
+        if (bytes === 0) return '0 B';
+        const k = 1024;
+        const sizes = ['B', 'KB', 'MB', 'GB'];
+        const i = Math.floor(Math.log(bytes) / Math.log(k));
+        return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i];
+      }
+
+      function escapeHtml(str) {
+        const div = document.createElement('div');
+        div.textContent = str;
+        return div.innerHTML;
+      }
+
+      function simpleHash(str) {
+        let hash = 5381;
+        for (let i = 0; i < str.length; i++) {
+          hash = ((hash << 5) + hash) + str.charCodeAt(i);
+        }
+        return (hash >>> 0).toString(16);
+      }
+
+      /**
+       * Reliable clipboard copy using execCommand fallback (works inside iframes)
+       */
+      function copyToClipboard(text) {
+        try {
+          const textarea = document.createElement('textarea');
+          textarea.value = text;
+          textarea.style.position = 'fixed';
+          textarea.style.opacity = '0';
+          document.body.appendChild(textarea);
+          textarea.select();
+          document.execCommand('copy');
+          document.body.removeChild(textarea);
+          return true;
+        } catch (err) {
+          return false;
+        }
+      }
+
+      /**
+       * Non-blocking toast notifications (replaces alert/confirm)
+       */
+      function showToast(message, type = 'info') {
+        const colors = {
+          info: 'bg-slate-900 border-slate-700 text-slate-100',
+          success: 'bg-emerald-950/95 border-emerald-500/40 text-emerald-200',
+          warning: 'bg-amber-950/95 border-amber-500/40 text-amber-200',
+          error: 'bg-rose-950/95 border-rose-500/40 text-rose-200',
+        };
+        const toast = document.createElement('div');
+        toast.className = `pointer-events-auto px-4 py-3 rounded-xl border text-xs sm:text-sm font-medium shadow-xl backdrop-blur-md animate-fade-in flex items-center justify-between gap-3 ${colors[type] || colors.info}`;
+        toast.innerHTML = `<span>${escapeHtml(message)}</span>`;
+        el.toastContainer.appendChild(toast);
+        setTimeout(() => {
+          toast.style.opacity = '0';
+          toast.style.transition = 'opacity 0.3s ease';
+          setTimeout(() => toast.remove(), 300);
+        }, 3600);
+      }
+
+      /* ======================================================================
+       * USER NAME MANAGEMENT
+       * ====================================================================== */
+      function initUserName() {
+        let saved = null;
+        try {
+          saved = localStorage.getItem(STORAGE_NAME_KEY);
+        } catch (e) {}
+        state.userName = (saved && saved.trim()) ? saved.trim() : generateDefaultName();
+        updateUserNameUI();
+      }
+
+      function setUserName(newName) {
+        const clean = newName.trim().slice(0, 28);
+        if (!clean) return;
+        state.userName = clean;
+        try {
+          localStorage.setItem(STORAGE_NAME_KEY, clean);
+        } catch (e) {}
+
+        updateUserNameUI();
+
+        // Broadcast updated name immediately to Local Network peers
+        broadcastLocalPresence();
+
+        // Inform currently connected peer of name change
+        if (state.activePeer) {
+          sendPacketToActivePeer({
+            type: 'name-update',
+            name: state.userName,
+          });
+        }
+
+        showToast(`Display name updated to "${state.userName}"`, 'success');
+      }
+
+      function updateUserNameUI() {
+        el.displayUserName.textContent = state.userName;
+        el.userAvatarInitials.textContent = getInitials(state.userName);
+        el.localVisibleName.textContent = state.userName;
+        el.stunVisibleName.textContent = state.userName;
+        el.reqReceiverName.textContent = state.userName;
+      }
+
+      /* ======================================================================
+       * MODE SWITCHING: LOCAL vs STUN (CLOUDFLARE)
+       * ====================================================================== */
+      function switchMode(newMode) {
+        if (state.mode === newMode) return;
+        state.mode = newMode;
+
+        if (newMode === 'local') {
+          // Update switcher styling
+          el.btnModeLocal.className = 'flex-1 sm:flex-initial flex items-center justify-center gap-2 px-4 py-2 rounded-lg text-xs sm:text-sm font-semibold transition-all duration-200 bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 shadow-sm';
+          el.btnModeStun.className = 'flex-1 sm:flex-initial flex items-center justify-center gap-2 px-4 py-2 rounded-lg text-xs sm:text-sm font-semibold transition-all duration-200 text-slate-400 hover:text-slate-200 border border-transparent';
+
+          el.brandLogoBg.className = 'w-10 h-10 rounded-xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-400 transition-colors duration-300 shadow-lg shadow-emerald-950/30';
+          el.headerSubtitle.textContent = 'Local Network P2P';
+
+          el.panelLocal.classList.remove('hidden');
+          el.panelLocal.classList.add('flex');
+          el.panelStun.classList.add('hidden');
+          el.panelStun.classList.remove('flex');
+
+          el.emptyWorkspaceHint.textContent = 'Select a discovered device on your local network to start sending files and real-time messages.';
+          broadcastLocalPresence();
+        } else {
+          // STUN (Cloudflare) mode
+          el.btnModeStun.className = 'flex-1 sm:flex-initial flex items-center justify-center gap-2 px-4 py-2 rounded-lg text-xs sm:text-sm font-semibold transition-all duration-200 bg-amber-500/20 text-amber-300 border border-amber-500/30 shadow-sm';
+          el.btnModeLocal.className = 'flex-1 sm:flex-initial flex items-center justify-center gap-2 px-4 py-2 rounded-lg text-xs sm:text-sm font-semibold transition-all duration-200 text-slate-400 hover:text-slate-200 border border-transparent';
+
+          el.brandLogoBg.className = 'w-10 h-10 rounded-xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center text-amber-400 transition-colors duration-300 shadow-lg shadow-amber-950/30';
+          el.headerSubtitle.textContent = 'Cloudflare STUN P2P';
+
+          el.panelStun.classList.remove('hidden');
+          el.panelStun.classList.add('flex');
+          el.panelLocal.classList.add('hidden');
+          el.panelLocal.classList.remove('flex');
+
+          el.emptyWorkspaceHint.textContent = 'Share your 6-character Pair Code or enter a peer\'s Pair Code to connect via Cloudflare STUN.';
+          if (!state.stunPeer) {
+            initStunPeer();
+          }
+        }
+      }
+
+      /* ======================================================================
+       * LOCAL NETWORK DISCOVERY (BroadcastChannel + Same-LAN MQTT + WebRTC)
+       * ====================================================================== */
+      function initLocalDiscovery() {
+        // Layer 1: Same-device / Same-browser BroadcastChannel (works 100% offline)
+        if ('BroadcastChannel' in window) {
+          try {
+            state.broadcastChannel = new BroadcastChannel('beamdrop-local-mesh-v1');
+            state.broadcastChannel.onmessage = (event) => {
+              handleBroadcastMessage(event.data);
+            };
+          } catch (err) {
+            console.warn('BroadcastChannel unavailable:', err);
+          }
+        }
+
+        // Layer 2: Local WebRTC PeerJS instance (for LAN devices on same Wi-Fi)
+        initLocalRtcPeer();
+
+        // Layer 3: Same-Wi-Fi LAN discovery via Cloudflare trace IP hash + MQTT over WSS
+        initSameLanDiscovery();
+
+        // Periodic presence beacon & stale peer cleanup
+        broadcastLocalPresence();
+        setInterval(broadcastLocalPresence, 2500);
+        setInterval(pruneStaleLocalDevices, 3000);
+        renderLocalDevices();
+      }
+
+      function initLocalRtcPeer() {
+        if (typeof Peer === 'undefined') return;
+        try {
+          const rtcId = 'beamdrop-lan-' + state.localId;
+          const peer = new Peer(rtcId, {
+            config: LOCAL_ICE_CONFIG,
+            debug: 0,
+          });
+          peer.on('connection', (conn) => {
+            setupWebRtcDataConnection(conn, 'local');
+          });
+          peer.on('error', () => {
+            // Silently ignore if offline; BroadcastChannel still works
+          });
+          state.localRtcPeer = peer;
+        } catch (err) {
+          console.warn('Local WebRTC init skipped:', err);
+        }
+      }
+
+      async function initSameLanDiscovery() {
+        try {
+          // Fetch Cloudflare trace to identify shared Wi-Fi / LAN gateway IP
+          const res = await fetch('https://www.cloudflare.com/cdn-cgi/trace', { cache: 'no-store' });
+          const text = await res.text();
+          const ipMatch = text.match(/^ip=(.+)$/m);
+          if (!ipMatch || !ipMatch[1]) return;
+
+          state.lanHash = simpleHash(ipMatch[1].trim());
+          el.localStatusText.textContent = 'Scanning local Wi-Fi network & browser tabs...';
+
+          if (typeof mqtt === 'undefined') return;
+          const topic = `beamdrop/lan/v1/${state.lanHash}`;
+          const client = mqtt.connect('wss://broker.emqx.io:8084/mqtt', {
+            clientId: 'bd_' + state.localId,
+            clean: true,
+            connectTimeout: 6000,
+            reconnectPeriod: 5000,
+          });
+
+          client.on('connect', () => {
+            client.subscribe(topic);
+            broadcastLocalPresence();
+          });
+
+          client.on('message', (t, payload) => {
+            try {
+              const msg = JSON.parse(payload.toString());
+              if (!msg || msg.id === state.localId) return;
+              if (msg.type === 'presence') {
+                upsertLocalDevice({
+                  id: msg.id,
+                  name: msg.name,
+                  deviceType: msg.deviceType || 'Desktop',
+                  transport: 'lan',
+                  rtcPeerId: msg.rtcPeerId,
+                  lastSeen: Date.now(),
+                });
+              }
+            } catch (e) {}
+          });
+
+          client.on('error', () => {
+            // Silent fallback to BroadcastChannel
+          });
+
+          state.mqttClient = client;
+        } catch (err) {
+          el.localStatusText.textContent = 'Offline mode: discovering local browser tabs.';
+        }
+      }
+
+      function broadcastLocalPresence() {
+        const beacon = {
+          type: 'presence',
+          id: state.localId,
+          name: state.userName,
+          deviceType: state.deviceType,
+          rtcPeerId: 'beamdrop-lan-' + state.localId,
+          timestamp: Date.now(),
+        };
+
+        if (state.broadcastChannel) {
+          try {
+            state.broadcastChannel.postMessage(beacon);
+          } catch (e) {}
+        }
+
+        if (state.mqttClient && state.mqttClient.connected && state.lanHash) {
+          try {
+            state.mqttClient.publish(`beamdrop/lan/v1/${state.lanHash}`, JSON.stringify(beacon));
+          } catch (e) {}
+        }
+      }
+
+      function upsertLocalDevice(device) {
+        const existing = state.discoveredDevices.get(device.id);
+        // Prefer 'tab' (BroadcastChannel) over 'lan' if the same tab is seen on both
+        if (existing && existing.transport === 'tab' && device.transport === 'lan') {
+          existing.name = device.name;
+          existing.lastSeen = Date.now();
+          state.discoveredDevices.set(device.id, existing);
+        } else {
+          state.discoveredDevices.set(device.id, device);
+        }
+
+        // Update active peer name if connected to this device
+        if (state.activePeer && state.activePeer.id === device.id && state.activePeer.name !== device.name) {
+          state.activePeer.name = device.name;
+          el.connectedPeerName.textContent = device.name;
+        }
+        renderLocalDevices();
+      }
+
+      function pruneStaleLocalDevices() {
+        const now = Date.now();
+        let changed = false;
+        for (const [id, dev] of state.discoveredDevices.entries()) {
+          if (dev.transport === 'demo') continue;
+          if (now - dev.lastSeen > 8000) {
+            state.discoveredDevices.delete(id);
+            changed = true;
+          }
+        }
+        if (changed) renderLocalDevices();
+      }
+
+      function renderLocalDevices() {
+        const devices = Array.from(state.discoveredDevices.values());
+        el.localDeviceCount.textContent = `${devices.length} found`;
+
+        if (devices.length === 0) {
+          el.localDevicesList.innerHTML = `
+            <div class="flex flex-col items-center justify-center py-10 px-4 text-center rounded-xl bg-slate-950/40 border border-dashed border-slate-800">
+              <p class="text-sm font-medium text-slate-300">Looking for nearby devices...</p>
+              <p class="text-xs text-slate-500 mt-1 max-w-xs">
+                Open BeamDrop on another device on the same Wi-Fi, or click "Simulate Local Device" below to test immediately.
+              </p>
+            </div>
+          `;
+          return;
+        }
+
+        el.localDevicesList.innerHTML = devices.map((dev) => {
+          const isConnected = state.activePeer && state.activePeer.id === dev.id;
+          const badgeLabel = dev.transport === 'demo' ? 'Simulated' : (dev.transport === 'tab' ? 'Same Device' : 'Local Wi-Fi');
+          const badgeStyle = dev.transport === 'demo'
+            ? 'bg-violet-500/15 text-violet-300 border-violet-500/30'
+            : 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30';
+
+          const deviceIcon = dev.deviceType === 'Mobile'
+            ? `<svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 18h.01M8 21h8a2 2 0 002-2V5a2 2 0 00-2-2H8a2 2 0 00-2 2v14a2 2 0 002 2z" /></svg>`
+            : `<svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M9.75 17L9 20l-1 1h8l-1-1-.75-3M3 13h18M5 17h14a2 2 0 002-2V5a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z" /></svg>`;
+
+          return `
+            <div class="group flex items-center justify-between gap-3 p-3.5 rounded-xl border transition-all ${
+              isConnected
+                ? 'bg-emerald-500/10 border-emerald-500/40'
+                : 'bg-slate-950/60 hover:bg-slate-800/70 border-slate-800 hover:border-slate-700'
+            }">
+              <div class="flex items-center gap-3 min-w-0">
+                <div class="w-10 h-10 rounded-xl ${isConnected ? 'bg-emerald-500/20 text-emerald-300' : 'bg-slate-800 text-slate-300'} flex items-center justify-center shrink-0">
+                  ${deviceIcon}
+                </div>
+                <div class="min-w-0">
+                  <div class="text-sm font-semibold text-white truncate">${escapeHtml(dev.name)}</div>
+                  <div class="flex items-center gap-1.5 mt-0.5">
+                    <span class="px-2 py-0.5 rounded-full text-[10px] font-semibold border ${badgeStyle}">${badgeLabel}</span>
+                    <span class="text-[11px] text-slate-500">${escapeHtml(dev.deviceType)}</span>
+                  </div>
+                </div>
+              </div>
+              <button type="button" data-connect-local="${escapeHtml(dev.id)}"
+                class="px-3.5 py-2 rounded-lg text-xs font-semibold transition-all shrink-0 ${
+                  isConnected
+                    ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 cursor-default'
+                    : 'bg-slate-800 hover:bg-emerald-500 hover:text-slate-950 text-slate-200 border border-slate-700 hover:border-emerald-400'
+                }">
+                ${isConnected ? 'Connected' : 'Connect'}
+              </button>
+            </div>
+          `;
+        }).join('');
+      }
+
+      /* ======================================================================
+       * BROADCAST CHANNEL P2P PROTOCOL (Local Tab-to-Tab Transport)
+       * ====================================================================== */
+      function handleBroadcastMessage(data) {
+        if (!data || data.id === state.localId) return;
+
+        if (data.type === 'presence') {
+          upsertLocalDevice({
+            id: data.id,
+            name: data.name,
+            deviceType: data.deviceType || 'Desktop',
+            transport: 'tab',
+            lastSeen: Date.now(),
+          });
+          return;
+        }
+
+        // Targeted P2P packets via BroadcastChannel
+        if (data.targetId && data.targetId !== state.localId) return;
+
+        if (data.type === 'bc-connect') {
+          // Accept incoming local connection
+          setActivePeer({
+            id: data.fromId,
+            name: data.name,
+            mode: 'local',
+            transport: 'broadcast',
+            conn: null,
+          });
+          state.broadcastChannel.postMessage({
+            type: 'bc-connect-ack',
+            fromId: state.localId,
+            targetId: data.fromId,
+            name: state.userName,
+          });
+          showToast(`Connected locally with ${data.name}`, 'success');
+          return;
+        }
+
+        if (data.type === 'bc-connect-ack') {
+          setActivePeer({
+            id: data.fromId,
+            name: data.name,
+            mode: 'local',
+            transport: 'broadcast',
+            conn: null,
+          });
+          showToast(`Connected locally with ${data.name}`, 'success');
+          return;
+        }
+
+        if (data.type === 'bc-disconnect') {
+          if (state.activePeer && state.activePeer.id === data.fromId) {
+            clearActivePeer(`${state.activePeer.name} disconnected.`);
+          }
+          return;
+        }
+
+        if (data.type === 'bc-packet') {
+          if (state.activePeer && state.activePeer.id === data.fromId) {
+            handleIncomingPacket(data.packet);
+          }
+        }
+      }
+
+      function connectToLocalDevice(deviceId) {
+        const dev = state.discoveredDevices.get(deviceId);
+        if (!dev) return;
+
+        if (state.activePeer && state.activePeer.id === deviceId) return;
+        if (state.activePeer) disconnectActivePeer(true);
+
+        if (dev.transport === 'demo') {
+          setActivePeer({
+            id: dev.id,
+            name: dev.name,
+            mode: 'local',
+            transport: 'demo',
+            conn: null,
+          });
+          showToast(`Connected to ${dev.name} (Simulated)`, 'success');
+          appendChatMessage({
+            senderName: dev.name,
+            text: `Hi ${state.userName}! I'm a simulated local device. Try sending me a message or dropping a file—I'll also send you a test file request!`,
+            isSelf: false,
+            timestamp: Date.now(),
+          });
+          // Send a simulated incoming file request after 1.6 seconds so user can test accepting with their name
+          setTimeout(() => {
+            if (state.activePeer && state.activePeer.id === dev.id) {
+              handleIncomingPacket({
+                type: 'file-offer',
+                fileId: 'demo-file-' + Date.now(),
+                name: 'Welcome-Guide.txt',
+                size: 482,
+                mimeType: 'text/plain',
+                senderName: dev.name,
+                mode: 'local',
+                isDemoOffer: true,
+              });
+            }
+          }, 1600);
+          return;
+        }
+
+        if (dev.transport === 'tab' && state.broadcastChannel) {
+          state.broadcastChannel.postMessage({
+            type: 'bc-connect',
+            fromId: state.localId,
+            targetId: dev.id,
+            name: state.userName,
+          });
+          showToast(`Connecting to ${dev.name}...`, 'info');
+          return;
+        }
+
+        if (dev.transport === 'lan' && state.localRtcPeer && dev.rtcPeerId) {
+          showToast(`Establishing local WebRTC link with ${dev.name}...`, 'info');
+          const conn = state.localRtcPeer.connect(dev.rtcPeerId, {
+            reliable: true,
+            metadata: { name: state.userName, mode: 'local' },
+          });
+          setupWebRtcDataConnection(conn, 'local', dev.name);
+        }
+      }
+
+      /* ======================================================================
+       * STUN MODE (CLOUDFLARE STUN + PEERJS PAIR CODE)
+       * ====================================================================== */
+      function initStunPeer() {
+        if (typeof Peer === 'undefined') {
+          el.stunReadyBadge.textContent = 'PeerJS failed to load';
+          el.stunReadyBadge.className = 'text-[11px] font-medium text-rose-400';
+          return;
+        }
+
+        if (state.stunPeer) {
+          try { state.stunPeer.destroy(); } catch (e) {}
+          state.stunPeer = null;
+        }
+
+        state.stunReady = false;
+        el.myPairCode.textContent = state.pairCode;
+        el.stunReadyBadge.textContent = 'Connecting to STUN...';
+        el.stunReadyBadge.className = 'text-[11px] font-medium text-amber-400';
+
+        try {
+          const fullId = 'beamdrop-stun-' + state.pairCode;
+          const peer = new Peer(fullId, {
+            config: CLOUDFLARE_STUN_CONFIG,
+            debug: 0,
+          });
+
+          peer.on('open', () => {
+            state.stunReady = true;
+            el.stunReadyBadge.textContent = 'Ready to Pair';
+            el.stunReadyBadge.className = 'text-[11px] font-semibold text-emerald-400';
+            el.stunDot.className = 'w-2.5 h-2.5 rounded-full bg-emerald-400';
+          });
+
+          peer.on('connection', (conn) => {
+            setupWebRtcDataConnection(conn, 'stun');
+          });
+
+          peer.on('error', (err) => {
+            if (err.type === 'unavailable-id') {
+              // Collision on pair code; regenerate automatically
+              state.pairCode = generateRandomCode(6);
+              initStunPeer();
+              return;
+            }
+            if (err.type === 'peer-unavailable') {
+              showToast('Pair code not found. Double-check the code and try again.', 'error');
+              return;
+            }
+            el.stunReadyBadge.textContent = 'Signaling offline';
+            el.stunReadyBadge.className = 'text-[11px] font-medium text-rose-400';
+            showToast(`STUN connection error: ${err.type || 'network error'}`, 'error');
+          });
+
+          state.stunPeer = peer;
+        } catch (err) {
+          el.stunReadyBadge.textContent = 'Initialization failed';
+        }
+      }
+
+      function connectViaStunCode(rawCode) {
+        const code = rawCode.trim().toUpperCase();
+        if (code.length !== 6) {
+          showToast('Please enter a valid 6-character Pair Code.', 'warning');
+          return;
+        }
+        if (code === state.pairCode) {
+          showToast('You cannot connect to your own Pair Code.', 'warning');
+          return;
+        }
+        if (!state.stunPeer || !state.stunReady) {
+          showToast('STUN signaling is still initializing. Please wait a moment.', 'warning');
+          return;
+        }
+
+        if (state.activePeer) disconnectActivePeer(true);
+
+        showToast(`Pairing with ${code} via Cloudflare STUN...`, 'info');
+        const conn = state.stunPeer.connect('beamdrop-stun-' + code, {
+          reliable: true,
+          metadata: { name: state.userName, mode: 'stun' },
+        });
+        setupWebRtcDataConnection(conn, 'stun', `Peer ${code}`);
+      }
+
+      function setupWebRtcDataConnection(conn, mode, fallbackName = 'Remote Peer') {
+        conn.on('open', () => {
+          const initialName = (conn.metadata && conn.metadata.name) ? conn.metadata.name : fallbackName;
+          setActivePeer({
+            id: conn.peer,
+            name: initialName,
+            mode: mode,
+            transport: 'webrtc',
+            conn: conn,
+          });
+
+          // Send hello handshake with our current display name
+          conn.send({
+            type: 'hello',
+            name: state.userName,
+            deviceType: state.deviceType,
+            mode: mode,
+          });
+
+          showToast(`Connected to ${initialName} (${mode === 'stun' ? 'Cloudflare STUN' : 'Local'})`, 'success');
+        });
+
+        conn.on('data', (packet) => {
+          handleIncomingPacket(packet);
+        });
+
+        conn.on('close', () => {
+          if (state.activePeer && state.activePeer.conn === conn) {
+            clearActivePeer(`${state.activePeer.name} disconnected.`);
+          }
+        });
+
+        conn.on('error', () => {
+          showToast('WebRTC data channel error.', 'error');
+        });
+      }
+
+      /* ======================================================================
+       * ACTIVE PEER STATE & PACKET ROUTING
+       * ====================================================================== */
+      function setActivePeer(peerObj) {
+        state.activePeer = peerObj;
+
+        el.activePeerCard.classList.remove('hidden');
+        el.connectedPeerName.textContent = peerObj.name;
+        el.connectedModeBadge.textContent = peerObj.mode === 'stun' ? 'STUN · Cloudflare' : 'Local';
+        el.connectedModeBadge.className = peerObj.mode === 'stun'
+          ? 'px-2 py-0.5 rounded-full text-[10px] font-semibold uppercase tracking-wide bg-amber-500/20 text-amber-300'
+          : 'px-2 py-0.5 rounded-full text-[10px] font-semibold uppercase tracking-wide bg-emerald-500/20 text-emerald-300';
+        el.connectedPeerMeta.textContent = peerObj.transport === 'demo'
+          ? 'Simulated Local Device'
+          : (peerObj.mode === 'stun' ? 'WebRTC via stun.cloudflare.com:3478' : 'Direct Local Network Channel');
+
+        el.workspaceConnStatus.innerHTML = `
+          <span class="w-2 h-2 rounded-full bg-emerald-400"></span>
+          <span class="text-emerald-300 font-medium">Connected to ${escapeHtml(peerObj.name)}</span>
+        `;
+
+        el.emptyWorkspace.classList.add('hidden');
+        renderWorkspaceTab();
+        renderLocalDevices();
+      }
+
+      function disconnectActivePeer(silent = false) {
+        if (!state.activePeer) return;
+        const peer = state.activePeer;
+
+        if (peer.transport === 'webrtc' && peer.conn) {
+          try { peer.conn.close(); } catch (e) {}
+        } else if (peer.transport === 'broadcast' && state.broadcastChannel) {
+          state.broadcastChannel.postMessage({
+            type: 'bc-disconnect',
+            fromId: state.localId,
+            targetId: peer.id,
+          });
+        }
+
+        clearActivePeer(silent ? null : `Disconnected from ${peer.name}.`);
+      }
+
+      function clearActivePeer(toastMsg) {
+        state.activePeer = null;
+        el.activePeerCard.classList.add('hidden');
+        el.emptyWorkspace.classList.remove('hidden');
+        el.viewFiles.classList.add('hidden');
+        el.viewFiles.classList.remove('flex');
+        el.viewChat.classList.add('hidden');
+        el.viewChat.classList.remove('flex');
+
+        el.workspaceConnStatus.innerHTML = `
+          <span class="w-2 h-2 rounded-full bg-slate-600"></span>
+          <span>Not connected</span>
+        `;
+
+        renderLocalDevices();
+        if (toastMsg) showToast(toastMsg, 'info');
+      }
+
+      function sendPacketToActivePeer(packet) {
+        if (!state.activePeer) return false;
+        const peer = state.activePeer;
+
+        if (peer.transport === 'webrtc' && peer.conn && peer.conn.open) {
+          peer.conn.send(packet);
+          return true;
+        }
+        if (peer.transport === 'broadcast' && state.broadcastChannel) {
+          state.broadcastChannel.postMessage({
+            type: 'bc-packet',
+            fromId: state.localId,
+            targetId: peer.id,
+            packet: packet,
+          });
+          return true;
+        }
+        if (peer.transport === 'demo') {
+          handleDemoPeerResponse(packet);
+          return true;
+        }
+        return false;
+      }
+
+      function handleIncomingPacket(packet) {
+        if (!packet || !packet.type) return;
+
+        switch (packet.type) {
+          case 'hello':
+          case 'name-update':
+            if (state.activePeer && packet.name) {
+              state.activePeer.name = packet.name;
+              el.connectedPeerName.textContent = packet.name;
+              el.workspaceConnStatus.innerHTML = `
+                <span class="w-2 h-2 rounded-full bg-emerald-400"></span>
+                <span class="text-emerald-300 font-medium">Connected to ${escapeHtml(packet.name)}</span>
+              `;
+            }
+            break;
+
+          case 'chat':
+            appendChatMessage({
+              senderName: packet.senderName || (state.activePeer ? state.activePeer.name : 'Peer'),
+              text: packet.text,
+              isSelf: false,
+              timestamp: packet.timestamp || Date.now(),
+            });
+            if (state.activeTab !== 'chat') {
+              state.unreadChatCount++;
+              el.unreadChatBadge.textContent = state.unreadChatCount;
+              el.unreadChatBadge.classList.remove('hidden');
+              showToast(`New message from ${packet.senderName || 'Peer'}`, 'info');
+            }
+            break;
+
+          case 'file-offer':
+            // Queue incoming file transfer request for explicit user approval
+            state.pendingFileQueue.push(packet);
+            processNextFileRequestModal();
+            break;
+
+          case 'file-accept':
+            // Remote peer accepted our file offer with their current display name
+            startSendingAcceptedFile(packet.fileId, packet.receiverName);
+            break;
+
+          case 'file-decline':
+            // Remote peer declined our file offer
+            handleDeclinedOutgoingFile(packet.fileId, packet.receiverName);
+            break;
+
+          case 'file-chunk':
+            receiveFileChunk(packet);
+            break;
+
+          case 'file-complete':
+            finalizeIncomingFile(packet.fileId);
+            break;
+        }
+      }
+
+      /* ======================================================================
+       * FILE TRANSFER ENGINE (OFFER -> ACCEPT/DECLINE -> CHUNKED STREAM)
+       * ====================================================================== */
+      function queueOutgoingFiles(fileList) {
+        if (!state.activePeer) {
+          showToast('Connect to a peer before sending files.', 'warning');
+          return;
+        }
+        Array.from(fileList).forEach((file) => {
+          const fileId = 'file-' + Date.now() + '-' + generateRandomCode(4);
+          state.outgoingFiles.set(fileId, file);
+
+          // Add transfer entry in "Waiting for approval" state
+          upsertTransferItem({
+            id: fileId,
+            name: file.name,
+            size: file.size,
+            direction: 'out',
+            peerName: state.activePeer.name,
+            status: 'waiting',
+            progress: 0,
+            statusText: `Waiting for ${state.activePeer.name} to accept...`,
+          });
+
+          // Send offer metadata including sender's current display name and mode
+          sendPacketToActivePeer({
+            type: 'file-offer',
+            fileId: fileId,
+            name: file.name,
+            size: file.size,
+            mimeType: file.type || 'application/octet-stream',
+            senderName: state.userName,
+            mode: state.activePeer.mode,
+          });
+        });
+      }
+
+      function processNextFileRequestModal() {
+        if (state.currentModalOffer || state.pendingFileQueue.length === 0) return;
+        const offer = state.pendingFileQueue.shift();
+        state.currentModalOffer = offer;
+
+        el.reqSenderName.textContent = offer.senderName || 'Peer';
+        el.reqFileName.textContent = offer.name;
+        el.reqFileMeta.textContent = `${formatBytes(offer.size)} · ${offer.mimeType || 'File'}`;
+        el.reqReceiverName.textContent = state.userName;
+
+        const isStun = offer.mode === 'stun';
+        el.reqModeBadge.textContent = isStun ? 'STUN · Cloudflare' : 'Local';
+        el.reqModeBadge.className = isStun
+          ? 'px-2.5 py-1 rounded-full text-[11px] font-semibold bg-amber-500/20 text-amber-300 border border-amber-500/30'
+          : 'px-2.5 py-1 rounded-full text-[11px] font-semibold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30';
+
+        el.modalFileRequest.classList.remove('hidden');
+      }
+
+      function acceptCurrentFileRequest() {
+        const offer = state.currentModalOffer;
+        if (!offer) return;
+
+        el.modalFileRequest.classList.add('hidden');
+        state.currentModalOffer = null;
+
+        // Prepare incoming buffer
+        state.incomingBuffers.set(offer.fileId, {
+          chunks: [],
+          receivedBytes: 0,
+          meta: offer,
+        });
+
+        upsertTransferItem({
+          id: offer.fileId,
+          name: offer.name,
+          size: offer.size,
+          direction: 'in',
+          peerName: offer.senderName,
+          status: 'transferring',
+          progress: 0,
+          statusText: `Accepted as ${state.userName} · Receiving...`,
+        });
+
+        // Notify sender with our current display name
+        sendPacketToActivePeer({
+          type: 'file-accept',
+          fileId: offer.fileId,
+          receiverName: state.userName,
+        });
+
+        // If this was a simulated demo file, synthesize its bytes locally
+        if (offer.isDemoOffer) {
+          const sampleText = `BeamDrop Local Transfer Verified!\n\nAccepted by: ${state.userName}\nSent from: ${offer.senderName}\nMode: Local Network\nTimestamp: ${new Date().toLocaleString()}\n`;
+          const bytes = new TextEncoder().encode(sampleText);
+          setTimeout(() => {
+            receiveFileChunk({ fileId: offer.fileId, buffer: bytes });
+            finalizeIncomingFile(offer.fileId);
+          }, 500);
+        }
+
+        // Check if more requests are queued
+        processNextFileRequestModal();
+      }
+
+      function declineCurrentFileRequest() {
+        const offer = state.currentModalOffer;
+        if (!offer) return;
+
+        el.modalFileRequest.classList.add('hidden');
+        state.currentModalOffer = null;
+
+        sendPacketToActivePeer({
+          type: 'file-decline',
+          fileId: offer.fileId,
+          receiverName: state.userName,
+        });
+
+        showToast(`Declined "${offer.name}"`, 'info');
+        processNextFileRequestModal();
+      }
+
+      async function startSendingAcceptedFile(fileId, receiverName) {
+        const file = state.outgoingFiles.get(fileId);
+        if (!file) return;
+
+        const who = receiverName || (state.activePeer ? state.activePeer.name : 'Peer');
+        showToast(`${who} accepted "${file.name}"`, 'success');
+
+        upsertTransferItem({
+          id: fileId,
+          name: file.name,
+          size: file.size,
+          direction: 'out',
+          peerName: who,
+          status: 'transferring',
+          progress: 0,
+          statusText: `Accepted by ${who} · Sending...`,
+        });
+
+        try {
+          const totalSize = file.size;
+          let offset = 0;
+
+          while (offset < totalSize) {
+            if (!state.activePeer) {
+              throw new Error('Peer disconnected mid-transfer');
+            }
+            const slice = file.slice(offset, offset + CHUNK_SIZE);
+            const buffer = await slice.arrayBuffer();
+            const uint8 = new Uint8Array(buffer);
+
+            sendPacketToActivePeer({
+              type: 'file-chunk',
+              fileId: fileId,
+              buffer: uint8,
+            });
+
+            offset += uint8.byteLength;
+            const percent = totalSize > 0 ? Math.min(100, Math.round((offset / totalSize) * 100)) : 100;
+
+            upsertTransferItem({
+              id: fileId,
+              name: file.name,
+              size: file.size,
+              direction: 'out',
+              peerName: who,
+              status: 'transferring',
+              progress: percent,
+              statusText: `Sending to ${who}... ${percent}%`,
+            });
+
+            // Yield briefly every few chunks to prevent saturating the WebRTC send buffer
+            if ((offset / CHUNK_SIZE) % 8 === 0) {
+              await new Promise((r) => setTimeout(r, 12));
+            }
+          }
+
+          sendPacketToActivePeer({
+            type: 'file-complete',
+            fileId: fileId,
+          });
+
+          upsertTransferItem({
+            id: fileId,
+            name: file.name,
+            size: file.size,
+            direction: 'out',
+            peerName: who,
+            status: 'completed',
+            progress: 100,
+            statusText: `Sent to ${who}`,
+          });
+
+          state.outgoingFiles.delete(fileId);
+        } catch (err) {
+          upsertTransferItem({
+            id: fileId,
+            name: file.name,
+            size: file.size,
+            direction: 'out',
+            peerName: who,
+            status: 'error',
+            progress: 0,
+            statusText: 'Transfer interrupted',
+          });
+        }
+      }
+
+      function handleDeclinedOutgoingFile(fileId, receiverName) {
+        const file = state.outgoingFiles.get(fileId);
+        const who = receiverName || 'Peer';
+        if (file) {
+          upsertTransferItem({
+            id: fileId,
+            name: file.name,
+            size: file.size,
+            direction: 'out',
+            peerName: who,
+            status: 'declined',
+            progress: 0,
+            statusText: `Declined by ${who}`,
+          });
+          state.outgoingFiles.delete(fileId);
+          showToast(`${who} declined "${file.name}"`, 'warning');
+        }
+      }
+
+      function receiveFileChunk(packet) {
+        const entry = state.incomingBuffers.get(packet.fileId);
+        if (!entry) return;
+
+        const chunk = packet.buffer instanceof Uint8Array ? packet.buffer : new Uint8Array(packet.buffer);
+        entry.chunks.push(chunk);
+        entry.receivedBytes += chunk.byteLength;
+
+        const percent = entry.meta.size > 0
+          ? Math.min(100, Math.round((entry.receivedBytes / entry.meta.size) * 100))
+          : 100;
+
+        upsertTransferItem({
+          id: packet.fileId,
+          name: entry.meta.name,
+          size: entry.meta.size,
+          direction: 'in',
+          peerName: entry.meta.senderName,
+          status: 'transferring',
+          progress: percent,
+          statusText: `Receiving from ${entry.meta.senderName}... ${percent}%`,
+        });
+      }
+
+      function finalizeIncomingFile(fileId) {
+        const entry = state.incomingBuffers.get(fileId);
+        if (!entry) return;
+
+        const blob = new Blob(entry.chunks, { type: entry.meta.mimeType || 'application/octet-stream' });
+        const downloadUrl = URL.createObjectURL(blob);
+
+        upsertTransferItem({
+          id: fileId,
+          name: entry.meta.name,
+          size: entry.meta.size,
+          direction: 'in',
+          peerName: entry.meta.senderName,
+          status: 'completed',
+          progress: 100,
+          statusText: `Received from ${entry.meta.senderName}`,
+          downloadUrl: downloadUrl,
+        });
+
+        state.incomingBuffers.delete(fileId);
+        showToast(`Received "${entry.meta.name}" — ready to save!`, 'success');
+      }
+
+      /* ======================================================================
+       * SIMULATED DEMO PEER (FOR SINGLE-TAB TESTING)
+       * ====================================================================== */
+      function spawnSimulatedLocalDevice() {
+        const demoId = 'demo-local-peer';
+        if (state.discoveredDevices.has(demoId)) {
+          showToast('Simulated device is already on your local radar.', 'info');
+          return;
+        }
+        upsertLocalDevice({
+          id: demoId,
+          name: 'Studio iPad (Demo)',
+          deviceType: 'Tablet',
+          transport: 'demo',
+          lastSeen: Date.now(),
+        });
+        showToast('Simulated local device added to radar!', 'success');
+      }
+
+      function handleDemoPeerResponse(packet) {
+        const demoName = state.activePeer ? state.activePeer.name : 'Studio iPad (Demo)';
+        if (packet.type === 'chat') {
+          setTimeout(() => {
+            if (!state.activePeer || state.activePeer.transport !== 'demo') return;
+            handleIncomingPacket({
+              type: 'chat',
+              senderName: demoName,
+              text: `Got your message: "${packet.text}"`,
+              timestamp: Date.now(),
+            });
+          }, 650);
+        } else if (packet.type === 'file-offer') {
+          setTimeout(() => {
+            if (!state.activePeer || state.activePeer.transport !== 'demo') return;
+            handleIncomingPacket({
+              type: 'file-accept',
+              fileId: packet.fileId,
+              receiverName: demoName,
+            });
+          }, 900);
+        }
+      }
+
+      /* ======================================================================
+       * UI RENDERING: TRANSFERS & CHAT
+       * ====================================================================== */
+      function upsertTransferItem(item) {
+        state.transfers.set(item.id, item);
+        renderTransfers();
+      }
+
+      function renderTransfers() {
+        const items = Array.from(state.transfers.values()).reverse();
+        if (items.length === 0) {
+          el.transferList.innerHTML = `<div class="text-center py-8 text-xs text-slate-500">No files transferred in this session yet.</div>`;
+          return;
+        }
+
+        el.transferList.innerHTML = items.map((t) => {
+          const dirBadge = t.direction === 'out'
+            ? `<span class="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-sky-500/15 text-sky-300">OUT</span>`
+            : `<span class="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300">IN</span>`;
+
+          const barColor = t.status === 'completed'
+            ? 'bg-emerald-500'
+            : (t.status === 'declined' || t.status === 'error' ? 'bg-rose-500' : 'bg-sky-500');
+
+          const actionBtn = t.downloadUrl
+            ? `<a href="${t.downloadUrl}" download="${escapeHtml(t.name)}"
+                class="px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-bold transition-colors shrink-0">
+                Save File
+              </a>`
+            : '';
+
+          return `
+            <div class="p-3.5 rounded-xl bg-slate-950/70 border border-slate-800 flex flex-col gap-2.5 animate-fade-in">
+              <div class="flex items-center justify-between gap-3">
+                <div class="min-w-0 flex-1">
+                  <div class="flex items-center gap-2">
+                    ${dirBadge}
+                    <span class="text-sm font-semibold text-white truncate">${escapeHtml(t.name)}</span>
+                  </div>
+                  <div class="text-xs text-slate-400 mt-0.5 flex items-center gap-2">
+                    <span>${formatBytes(t.size)}</span>
+                    <span>·</span>
+                    <span class="truncate">${escapeHtml(t.statusText)}</span>
+                  </div>
+                </div>
+                ${actionBtn}
+              </div>
+              <div class="w-full h-1.5 rounded-full bg-slate-800 overflow-hidden">
+                <div class="h-full ${barColor} transition-all duration-150" style="width: ${t.progress}%"></div>
+              </div>
+            </div>
+          `;
+        }).join('');
+      }
+
+      function appendChatMessage({ senderName, text, isSelf, timestamp }) {
+        // Clear initial placeholder if present
+        if (el.chatMessages.children.length === 1 && el.chatMessages.firstElementChild.classList.contains('text-center')) {
+          el.chatMessages.innerHTML = '';
+        }
+
+        const timeStr = new Date(timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+        const wrapper = document.createElement('div');
+        wrapper.className = `flex flex-col max-w-[82%] animate-fade-in ${isSelf ? 'self-end items-end' : 'self-start items-start'}`;
+        wrapper.innerHTML = `
+          <div class="text-[11px] text-slate-400 mb-1 px-1 flex items-center gap-1.5">
+            <span class="font-medium text-slate-300">${escapeHtml(senderName)}</span>
+            <span>·</span>
+            <span>${timeStr}</span>
+          </div>
+          <div class="px-4 py-2.5 rounded-2xl text-sm leading-relaxed break-words ${
+            isSelf
+              ? 'bg-sky-500 text-slate-950 font-medium rounded-br-md'
+              : 'bg-slate-800 text-slate-100 border border-slate-700/80 rounded-bl-md'
+          }">
+            ${escapeHtml(text)}
+          </div>
+        `;
+        el.chatMessages.appendChild(wrapper);
+        el.chatMessages.scrollTop = el.chatMessages.scrollHeight;
+      }
+
+      function renderWorkspaceTab() {
+        if (!state.activePeer) return;
+        if (state.activeTab === 'files') {
+          el.tabFiles.className = 'px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold transition-all bg-sky-500/15 text-sky-300 border border-sky-500/30 flex items-center gap-2';
+          el.tabChat.className = 'relative px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold transition-all text-slate-400 hover:text-slate-200 border border-transparent flex items-center gap-2';
+          el.viewFiles.classList.remove('hidden');
+          el.viewFiles.classList.add('flex');
+          el.viewChat.classList.add('hidden');
+          el.viewChat.classList.remove('flex');
+        } else {
+          el.tabChat.className = 'relative px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold transition-all bg-sky-500/15 text-sky-300 border border-sky-500/30 flex items-center gap-2';
+          el.tabFiles.className = 'px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold transition-all text-slate-400 hover:text-slate-200 border border-transparent flex items-center gap-2';
+          el.viewChat.classList.remove('hidden');
+          el.viewChat.classList.add('flex');
+          el.viewFiles.classList.add('hidden');
+          el.viewFiles.classList.remove('flex');
+
+          state.unreadChatCount = 0;
+          el.unreadChatBadge.classList.add('hidden');
+          el.chatMessages.scrollTop = el.chatMessages.scrollHeight;
+        }
+      }
+
+      /* ======================================================================
+       * EVENT LISTENERS
+       * ====================================================================== */
+      function bindEvents() {
+        // Mode switcher
+        el.btnModeLocal.addEventListener('click', () => switchMode('local'));
+        el.btnModeStun.addEventListener('click', () => switchMode('stun'));
+
+        // Edit Name Modal
+        const openNameModal = () => {
+          el.inputUserName.value = state.userName;
+          el.modalEditName.classList.remove('hidden');
+          setTimeout(() => el.inputUserName.focus(), 50);
+        };
+        el.btnEditName.addEventListener('click', openNameModal);
+        el.btnChangeNameFromReq.addEventListener('click', openNameModal);
+        el.btnCancelName.addEventListener('click', () => el.modalEditName.classList.add('hidden'));
+        el.formEditName.addEventListener('submit', (e) => {
+          e.preventDefault();
+          setUserName(el.inputUserName.value);
+          el.modalEditName.classList.add('hidden');
+        });
+
+        // Local Discovery Actions
+        el.btnRefreshLocal.addEventListener('click', () => {
+          broadcastLocalPresence();
+          showToast('Broadcasted local discovery ping.', 'info');
+        });
+        el.btnSpawnDemo.addEventListener('click', spawnSimulatedLocalDevice);
+        el.localDevicesList.addEventListener('click', (e) => {
+          const btn = e.target.closest('[data-connect-local]');
+          if (btn) {
+            connectToLocalDevice(btn.getAttribute('data-connect-local'));
+          }
+        });
+
+        // STUN Mode Actions
+        el.btnCopyCode.addEventListener('click', () => {
+          if (copyToClipboard(state.pairCode)) {
+            showToast(`Copied Pair Code: ${state.pairCode}`, 'success');
+          }
+        });
+        el.btnRegenCode.addEventListener('click', () => {
+          state.pairCode = generateRandomCode(6);
+          initStunPeer();
+          showToast(`New Pair Code generated: ${state.pairCode}`, 'info');
+        });
+        el.formConnectStun.addEventListener('submit', (e) => {
+          e.preventDefault();
+          connectViaStunCode(el.inputPairCode.value);
+        });
+
+        // Disconnect
+        el.btnDisconnect.addEventListener('click', () => disconnectActivePeer(false));
+
+        // Workspace Tabs
+        el.tabFiles.addEventListener('click', () => {
+          state.activeTab = 'files';
+          renderWorkspaceTab();
+        });
+        el.tabChat.addEventListener('click', () => {
+          state.activeTab = 'chat';
+          renderWorkspaceTab();
+        });
+
+        // File Picker & Drag-and-Drop
+        el.dropZone.addEventListener('click', () => el.fileInput.click());
+        el.fileInput.addEventListener('change', (e) => {
+          if (e.target.files && e.target.files.length > 0) {
+            queueOutgoingFiles(e.target.files);
+            e.target.value = '';
+          }
+        });
+        el.dropZone.addEventListener('dragover', (e) => {
+          e.preventDefault();
+          el.dropZone.classList.add('border-sky-400', 'bg-sky-500/10');
+        });
+        el.dropZone.addEventListener('dragleave', () => {
+          el.dropZone.classList.remove('border-sky-400', 'bg-sky-500/10');
+        });
+        el.dropZone.addEventListener('drop', (e) => {
+          e.preventDefault();
+          el.dropZone.classList.remove('border-sky-400', 'bg-sky-500/10');
+          if (e.dataTransfer && e.dataTransfer.files.length > 0) {
+            queueOutgoingFiles(e.dataTransfer.files);
+          }
+        });
+
+        el.btnClearTransfers.addEventListener('click', () => {
+          for (const [id, t] of state.transfers.entries()) {
+            if (t.status === 'completed' || t.status === 'declined' || t.status === 'error') {
+              if (t.downloadUrl) URL.revokeObjectURL(t.downloadUrl);
+              state.transfers.delete(id);
+            }
+          }
+          renderTransfers();
+        });
+
+        // Chat Send
+        el.formSendChat.addEventListener('submit', (e) => {
+          e.preventDefault();
+          const text = el.inputChat.value.trim();
+          if (!text || !state.activePeer) return;
+
+          const now = Date.now();
+          sendPacketToActivePeer({
+            type: 'chat',
+            text: text,
+            senderName: state.userName,
+            timestamp: now,
+          });
+          appendChatMessage({
+            senderName: state.userName,
+            text: text,
+            isSelf: true,
+            timestamp: now,
+          });
+          el.inputChat.value = '';
+        });
+
+        // Incoming File Request Modal Buttons
+        el.btnAcceptFile.addEventListener('click', acceptCurrentFileRequest);
+        el.btnDeclineFile.addEventListener('click', declineCurrentFileRequest);
+      }
+
+      /* ======================================================================
+       * BOOTSTRAP
+       * ====================================================================== */
+      window.addEventListener('DOMContentLoaded', () => {
+        initUserName();
+        bindEvents();
+        initLocalDiscovery();
+      });
+    })();
+  </script>
+</body>
+</html>
